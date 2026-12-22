@@ -52,12 +52,10 @@ Claims  1 total | 0 supported | 1 unsupported
 negation. Only the review formatter uses `difflib.SequenceMatcher` to find a
 passage worth reading. A candidate never supplies evidence or changes a verdict.
 
-The search skips identical text, a few common words and tokens without letters
-such as standalone amounts. It shows the first highest-scoring candidate above
-0.5, or “No relevant reference found.” The word comparison then includes
-amounts and common words, ignoring case and trailing punctuation. These are
-text differences only. The search can miss paraphrases or pick the wrong
-passage when several rules use similar wording.
+The search scores wording, ignoring common words and standalone amounts.
+It can use the last line of a list passage to find a match, but shows the full
+passage. Scores must exceed 0.5. The differences include amounts and common
+words. Similar rules can yield the wrong candidate, and paraphrases can be missed.
 
 ## Optional required facts
 
@@ -83,16 +81,19 @@ including the matching evidence and a reason.
 
 ## How it works
 
-1. Split both texts at sentence boundaries, paragraphs and list markers.
-   Keep wrapped lines and semicolon-connected statements together. Some
-   qualifying follow-ups such as “This applies only to members” stay attached
-   to the previous sentence.
-2. Look for an exact match after normalizing case, whitespace, trailing periods
+1. Keep direct follow-ups such as “Opened products are excluded” with the
+   preceding sentence in the same paragraph or bullet. Keep policy clauses
+   joined by semicolons together.
+2. For a headed list, match each item under its heading, with or without a
+   colon. A bare claim cannot use a members-only benefit. Evidence spans the
+   original heading through the matched bullet, including intervening items.
+   The labels Benefits, Information, Details and Overview add no restriction.
+3. Look for an exact match after normalizing case, whitespace, trailing periods
    and exclamation marks, and common negative contractions. Questions in the
    reference cannot serve as evidence.
-3. If needed, compare whole statements again using three whole-phrase rules
+4. If needed, compare whole statements again using three whole-phrase rules
    defined in `EQUIVALENCES`.
-4. If a whole answer statement fails to match, consider its semicolon-separated
+5. If a whole answer statement fails to match, consider its semicolon-separated
    clauses individually. Report them separately only when at least one matches
    a complete policy statement and the answer contains no recognized condition
    or negation. Never split the reference at a semicolon.
@@ -167,10 +168,11 @@ unsupported $10 bonus makes the whole answer unsupported, even though the
 five-day refund time is correct. Abbreviations and unusual formatting can
 also confuse splitting.
 
-- **Separate sentences.** In “Refunds are available. Opened products are
-  excluded.” the first sentence can support an overly broad refund claim.
-- **Headings without colons.** A heading like “Members only” above a bullet
-  list can lose its connection to the list and make a benefit look universal.
+- **Context.** An unrelated exclusion can attach to the previous sentence.
+  Distant restrictions, nested lists and unusual wording can escape detection.
+  Unknown headings are treated as scope, so even an organizational heading
+  can cause a missed match. Use the same heading and bullet structure for
+  a scoped answer or required fact.
 - **Conflicting policies.** Different amounts, multiword statements, exceptions
   and competing rules can escape the narrow negation check. The checker cannot
   decide which policy takes precedence.

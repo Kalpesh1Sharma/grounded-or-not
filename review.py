@@ -28,7 +28,12 @@ def _candidate(claim, statements):
         if words == other:
             # For conflicts, prefer showing the differing statement over an exact copy.
             continue
-        score = SequenceMatcher(None, _search_terms(other), query).ratio()
+        # A verbatim heading-to-bullet passage may contain earlier list items.
+        # Let the final line retrieve it, but always show the complete passage.
+        choices = [other]
+        if "\n" in statement:
+            choices.append(_words(statement.splitlines()[-1]))
+        score = max(SequenceMatcher(None, _search_terms(part), query).ratio() for part in choices)
         if score > best_score:
             best, best_score = statement, score
     return best

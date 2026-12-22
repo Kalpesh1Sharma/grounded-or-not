@@ -111,6 +111,69 @@ class GroundingTests(unittest.TestCase):
         self.assertEqual([r["verdict"] for r in results], ["UNSUPPORTED"] * 2)
 
 
+class ContextTests(unittest.TestCase):
+    def test_restriction_is_part_of_the_rule(self):
+        for restriction in ["Opened products are excluded.", "Sale items are ineligible.",
+                            "Gift cards do not qualify.", "Exclusions apply to bulk orders."]:
+            with self.subTest(restriction=restriction):
+                rule = "Refunds are available."
+                reference = rule + "\r\n" + restriction
+                partial, = check_grounding(reference, rule)
+                self.assertEqual(partial["verdict"], "UNSUPPORTED")
+                full, = check_grounding(reference, rule + " " + restriction)
+                self.assertEqual(full["evidence"], reference)
+                facts = check_required_facts(reference, reference, [rule, reference])
+                self.assertEqual([r["status"] for r in facts], ["UNVERIFIED_REQUIREMENT", "PRESENT"])
+
+    def test_independent_sentences_and_boundaries(self):
+        for reference in [
+            "Shipping is free. Taxes are not included.",
+            "Shipping is free. Pickup is only available on weekdays.",
+            "Shipping is free.\n\nOpened products are excluded.",
+            "- Shipping is free.\n- Opened products are excluded.",
+            "Shipping is free.\n- Call first.",
+        ]:
+            with self.subTest(reference=reference):
+                result, = check_grounding(reference, "Shipping is free.")
+                self.assertEqual(result["evidence"], "Shipping is free.")
+
+    def test_heading_and_later_bullet_use_contiguous_source(self):
+        passage = "Premium members\r\n\r\n1. Free pickup.\r\n2. Returns are free."
+        reference = "Bring ID.\r\n" + passage + "\r\n\r\nTerms apply."
+        scoped = "Premium members:\n- Returns are free."
+        full, = check_grounding(reference, scoped)
+        self.assertEqual(full["evidence"], passage)
+        for claim in ["Returns are free.", "Basic members\n- Returns are free."]:
+            result, = check_grounding(reference, claim)
+            self.assertEqual(result["verdict"], "UNSUPPORTED")
+        fact, = check_required_facts(reference, scoped, [scoped])
+        self.assertEqual(fact["status"], "PRESENT")
+        self.assertEqual(fact["reference_evidence"], passage)
+        self.assertEqual(fact["answer_evidence"], scoped)
+
+    def test_separate_sections_and_scope_end(self):
+        reference = ("Members only\n- Delivery is free.\nGuests:\n- Delivery is not free."
+                     "\n\nPickup is free.")
+        self.assertEqual([r["verdict"] for r in check_grounding(reference, reference)],
+                         ["SUPPORTED"] * 3)
+        result, = check_grounding(reference, "Guests\n- Delivery is free.")
+        self.assertEqual(result["verdict"], "UNSUPPORTED")
+        result, = check_grounding(reference, "Pickup is free.")
+        self.assertEqual(result["evidence"], "Pickup is free.")
+
+    def test_organizational_labels_do_not_require_scope(self):
+        for heading in ["Benefits", "Information:", "## Overview"]:
+            result, = check_grounding(heading + "\n- Bring ID.", "Bring ID.")
+            self.assertEqual(result["evidence"], "Bring ID.")
+
+    def test_review_preserves_scope_and_intervening_text(self):
+        reference = "Members only\n- Pickup is free.\n- Returns are free."
+        results = check_grounding(reference, "Returns are free.")
+        report = format_review(extract_claims(reference), results)
+        self.assertIn("Candidate (review only)  " + reference, report)
+        self.assertIsNone(results[0]["evidence"])
+
+
 class SemicolonTests(unittest.TestCase):
     def test_omitted_exclusions(self):
         for restriction in [

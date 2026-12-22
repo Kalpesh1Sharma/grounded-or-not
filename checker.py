@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from review import format_review
@@ -36,6 +37,22 @@ QUALIFIER = re.compile(
     re.IGNORECASE,
 )
 BACK_REFERENCE = re.compile(r"(this|that|these|those|it)\b", re.IGNORECASE)
+EXCLUSION = re.compile(
+    r"\b(?:(?:is|are) (?:excluded|ineligible)|(?:does|do) not qualify)[.!]?$"
+    r"|^exclusions apply to\b", re.IGNORECASE,
+)
+GENERIC_HEADINGS = {"benefits", "information", "details", "overview"}
+
+
+@dataclass(frozen=True)
+class _Statement:
+    text: str
+    scope: str = ""
+    passage: str = ""
+
+    @property
+    def evidence(self):
+        return self.passage or self.text
 
 
 def split_sentences(item: str) -> list[str]:
@@ -44,26 +61,68 @@ def split_sentences(item: str) -> list[str]:
     parts = SENTENCE_BREAK.split(item)
     sentences = [parts[0]]
     for separator, sentence in zip(parts[1::2], parts[2::2]):
-        if BACK_REFERENCE.match(sentence) and QUALIFIER.search(sentence):
+        follow_up = BACK_REFERENCE.match(sentence) and QUALIFIER.search(sentence)
+        if follow_up or (EXCLUSION.search(sentence) and not sentences[-1].endswith("?")):
             sentences[-1] += separator + sentence
         else:
             sentences.append(sentence)
     return sentences
 
 
-def extract_claims(text: str) -> list[str]:
-    """Keep wrapped lines together and split only at explicit boundaries."""
-    claims = []
+def _plain_statements(text: str):
+    """Reuse the ordinary sentence and list boundaries outside headed lists."""
     for paragraph in PARAGRAPH_BREAK.split(text.strip()):
-        # A heading can qualify every item below it. Keep the block together.
         if re.search(r":[ \t]*\r?\n", paragraph):
-            claims.append(paragraph.strip())
+            yield _Statement(paragraph.strip())
             continue
         for item in LIST_MARKER.split(paragraph):
-            # Either side of a semicolon can restrict the other.
             if item.strip():
-                claims.extend(split_sentences(item.strip()))
-    return claims
+                for sentence in split_sentences(item.strip()):
+                    yield _Statement(sentence)
+
+
+def _parse(text: str):
+    """Keep a list's scope separate from the exact source span used as evidence."""
+    lines = text.splitlines(keepends=True)
+    start = 0
+    for i, line in enumerate(lines):
+        heading = line.strip()
+        if i < start or not heading or LIST_MARKER.match(line) or heading.endswith((".", "!", "?")):
+            continue
+        if line[0].isspace() and i and lines[i - 1].strip():
+            continue  # A wrapped bullet can end just before the next bullet.
+        first = i + 1
+        while first < len(lines) and not lines[first].strip():
+            first += 1
+        if first == len(lines) or not LIST_MARKER.match(lines[first]):
+            continue
+
+        yield from _plain_statements("".join(lines[start:i]))
+        scope = normalize(heading.lstrip("# ").rstrip(":"))
+        if scope in GENERIC_HEADINGS:
+            scope = ""
+        start = first
+        while start < len(lines) and LIST_MARKER.match(lines[start]):
+            end = start + 1
+            # Indented continuation lines belong to the current bullet.
+            while (end < len(lines) and lines[end].startswith((" ", "\t"))
+                   and lines[end].strip() and not LIST_MARKER.match(lines[end])):
+                end += 1
+            item = LIST_MARKER.sub("", "".join(lines[start:end]), count=1).strip()
+            if scope:
+                # Include any intervening bullets verbatim. Never splice quotes.
+                yield _Statement(item, scope, "".join(lines[i:end]).strip())
+            else:
+                yield from _plain_statements(item)
+            start = end
+            while start < len(lines) and not lines[start].strip():
+                start += 1
+    yield from _plain_statements("".join(lines[start:]))
+
+
+def extract_claims(text: str) -> list[str]:
+    """Return the original passages, including any governing list headings."""
+    return [statement.evidence for statement in _parse(text)]
 
 
 def normalize(text: str) -> str:
@@ -87,27 +146,28 @@ class _Statements:
         self.exact = {}
         self.paraphrases = {}
         for statement in statements:
-            key = normalize(statement)
+            key = normalize(statement.text)
             if key and not key.endswith("?"):
-                self.exact.setdefault(key, statement)
-                self.paraphrases.setdefault(canonicalize(key), statement)
+                self.exact.setdefault((statement.scope, key), statement.evidence)
+                self.paraphrases.setdefault((statement.scope, canonicalize(key)), statement.evidence)
 
         # Only pair "X is/are not Y" with the full positive statement "X is/are Y".
         self.conflicts = set()
-        for key in self.exact:
+        for scope, key in self.exact:
             negative = re.fullmatch(r"([a-z]+ (?:is|are)) not ([a-z]+)", key)
             if negative:
                 positive = f"{negative[1]} {negative[2]}"
-                if positive in self.exact:
-                    self.conflicts.update((key, positive))
+                if (scope, positive) in self.exact:
+                    self.conflicts.update(((scope, key), (scope, positive)))
 
-    def match(self, claim: str) -> tuple[str | None, str]:
-        key = normalize(claim)
+    def match(self, claim: _Statement) -> tuple[str | None, str]:
+        text = normalize(claim.text)
+        key = (claim.scope, text)
         if key in self.conflicts:
             return None, "Conflicting statements affirm and deny this claim."
         if key in self.exact:
             return self.exact[key], "Matched the reference after normalization."
-        evidence = self.paraphrases.get(canonicalize(key))
+        evidence = self.paraphrases.get((claim.scope, canonicalize(text)))
         if evidence:
             return evidence, "Matched the reference using approved phrase equivalences."
         return None, "Insufficient evidence. No complete reference statement matched."
@@ -115,30 +175,33 @@ class _Statements:
 
 def check_grounding(reference: str, answer: str) -> list[dict]:
     """Return one verdict per claim, preferring direct matches over paraphrases."""
-    return _ground_answer(_Statements(extract_claims(reference)), answer)
+    policy = _Statements(_parse(reference))
+    return [result for _, result in _ground_answer(policy, answer)]
 
 
-def _ground_answer(policy: _Statements, answer: str) -> list[dict]:
-    def check_claim(claim: str) -> dict:
+def _ground_answer(policy: _Statements, answer: str):
+    def check_claim(claim: _Statement) -> dict:
         evidence, reason = policy.match(claim)
+        if claim.scope:
+            reason += f' Answer scope "{claim.scope}".'
         return {
-            "claim": claim,
+            "claim": claim.text,
             "verdict": "SUPPORTED" if evidence else "UNSUPPORTED",
             "evidence": evidence,
             "reason": reason,
         }
 
-    results = []
-    for claim in extract_claims(answer):
+    for claim in _parse(answer):
         whole = check_claim(claim)
         # Only split the answer when a clause has its own complete policy statement.
-        if ";" in claim and not whole["evidence"] and not QUALIFIER.search(claim):
-            parts = [check_claim(part.strip()) for part in claim.split(";") if part.strip()]
-            if any(part["evidence"] for part in parts):
-                results.extend(parts)
+        if (not claim.scope and ";" in claim.text and not whole["evidence"]
+                and not QUALIFIER.search(claim.text)):
+            parts = [_Statement(s.strip()) for s in claim.text.split(";") if s.strip()]
+            checked = [(part, check_claim(part)) for part in parts]
+            if any(result["evidence"] for _, result in checked):
+                yield from checked
                 continue
-        results.append(whole)
-    return results
+        yield claim, whole
 
 
 def check_required_facts(reference: str, answer: str, required_facts: list[str]) -> list[dict]:
@@ -147,18 +210,21 @@ def check_required_facts(reference: str, answer: str, required_facts: list[str])
 
 
 def _check_with_facts(reference: str, answer: str, required_facts: list[str]) -> dict:
-    policy = _Statements(extract_claims(reference))
-    grounding = _ground_answer(policy, answer)
+    policy = _Statements(_parse(reference))
+    checked = list(_ground_answer(policy, answer))
+    grounding = [result for _, result in checked]
     # Use the same answer boundaries as grounding, including independent clauses.
-    reply = _Statements(result["claim"] for result in grounding)
+    reply = _Statements(claim for claim, _ in checked)
     results = []
     for fact in required_facts:
-        reference_evidence, reason = policy.match(fact)
+        units = list(_parse(fact))
+        requirement = units[0] if len(units) == 1 else _Statement(fact)
+        reference_evidence, reason = policy.match(requirement)
         answer_evidence = None
         if not reference_evidence:
             status = "UNVERIFIED_REQUIREMENT"
         else:
-            answer_evidence, _ = reply.match(fact)
+            answer_evidence, _ = reply.match(requirement)
             if answer_evidence:
                 status = "PRESENT"
                 reason = "Matched both the reference and the answer."
