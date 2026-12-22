@@ -1,7 +1,7 @@
 # Grounded or Not
 
-Check a support answer against a policy using Python 3.10+ and the standard
-library. Everything runs locally.
+Check a support answer against a policy. The CLI needs only Python 3.10+
+and the standard library. The optional dashboard adds Streamlit.
 
 ## Run
 
@@ -18,6 +18,26 @@ Each result gives the claim, verdict, original evidence and reason.
 
 - **SUPPORTED** means a complete policy statement matched without a detected conflict.
 - **UNSUPPORTED** means insufficient evidence. The claim may still be true.
+
+## Optional web demo
+
+From the repository root, run these commands in a virtual environment.
+
+```sh
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
+```
+
+The dashboard starts with `policy.txt`, `answer.txt` and two editable required
+facts. Pick an example or **Custom text**, enter one optional fact per line
+and select **Check Grounding**. Only `NOT_FOUND` facts count as missing.
+The JSON download follows the CLI format. The app keeps inputs in session
+memory and writes no submissions to disk. On a hosted demo, the server
+processes the text you submit.
+
+For [Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy),
+select `Kalpesh1Sharma/grounded-or-not`, branch `main`, and entry point
+`app.py` once the web files are on GitHub. The demo was tested on Python 3.13.
 
 ## Review an answer
 
