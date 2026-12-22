@@ -1,0 +1,32 @@
+[
+  {
+    "name": "Supported paraphrase",
+    "reference": "Orders can be cancelled prior to dispatch.",
+    "answer": "Orders can be cancelled before dispatch.",
+    "expected": ["SUPPORTED"]
+  },
+  {
+    "name": "Unsupported benefit",
+    "reference": "Customers receive an email confirmation.",
+    "answer": "Customers receive a $20 voucher.",
+    "expected": ["UNSUPPORTED"]
+  },
+  {
+    "name": "Mixed return policy",
+    "reference": "Returns are accepted within 30 days. Customers pay for return shipping.",
+    "answer": "Returns are accepted within 30 days. Return shipping is free.",
+    "expected": ["SUPPORTED", "UNSUPPORTED"]
+  },
+  {
+    "name": "Contradiction",
+    "reference": "Postage is not refundable.",
+    "answer": "Postage is refundable.",
+    "expected": ["UNSUPPORTED"]
+  },
+  {
+    "name": "Off-topic answer",
+    "reference": "Store credit expires after 12 months.",
+    "answer": "The museum opens at 9 a.m.",
+    "expected": ["UNSUPPORTED"]
+  }
+]
