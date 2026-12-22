@@ -303,6 +303,75 @@ class ConflictTests(unittest.TestCase):
         self.assertEqual(ambiguous["status"], "NOT_FOUND")
 
 
+class NumericConflictTests(unittest.TestCase):
+    def test_competing_fixed_values_block_all_versions(self):
+        for reference in [
+            "The fee is $5. The fee is $10. The fee is $5.00.",
+            "Delivery costs €2.75. Delivery costs €2.95.",
+            "Refunds take 5 business days. Refunds take 7 business days.",
+            "Processing takes 3 hours. Processing takes 4 hours.",
+            "The return window is 14 days. The return window is 30 days.",
+        ]:
+            with self.subTest(reference=reference):
+                results = check_grounding(reference, reference)
+                self.assertGreaterEqual(len(results), 2)
+                for result in results:
+                    self.assertEqual(result["verdict"], "UNSUPPORTED")
+                    self.assertIn("Conflicting fixed values", result["reason"])
+                    self.assertIsNone(result["evidence"])
+
+    def test_different_attributes_and_units_are_independent(self):
+        for reference in [
+            "The fee is $5. The fee is $5.00.",
+            "Delivery costs $5. Delivery costs €10.",
+            "Shipping costs $5. Pickup costs $10.",
+            "Refunds take 5 days. Refunds take 7 business days.",
+            "Shipping takes 5 hours. Shipping takes 2 days.",
+            "The fee is $5 for members. The fee is $10 for guests.",
+            "The fee is $5 before pickup. The fee is $10 after pickup.",
+        ]:
+            with self.subTest(reference=reference):
+                results = check_grounding(reference, reference)
+                self.assertEqual([r["verdict"] for r in results], ["SUPPORTED"] * 2)
+
+    def test_uncertain_or_bounded_values_are_skipped(self):
+        for template in [
+            "Delivery takes 1-{n} days.", "Delivery takes up to {n} days.",
+            "Ship within {n} days.", "The deadline is {n} days.",
+            "Refunds typically take {n} days.", "Refunds can take {n} days.",
+            "The estimated fee is ${n}.", "Delivery costs about ${n}.",
+            "The minimum fee is ${n}.", "The fee is ${n} if you pay online.",
+        ]:
+            with self.subTest(template=template):
+                reference = template.format(n=3) + " " + template.format(n=5)
+                results = check_grounding(reference, reference)
+                self.assertEqual([r["verdict"] for r in results], ["SUPPORTED"] * 2)
+
+    def test_conflict_stays_inside_one_heading(self):
+        reference = "Guests\n- The fee is $5.\n- The fee is $7.\nMembers:\n- The fee is $10."
+        results = check_grounding(reference, reference)
+        self.assertEqual([r["verdict"] for r in results],
+                         ["UNSUPPORTED", "UNSUPPORTED", "SUPPORTED"])
+        self.assertEqual(results[-1]["evidence"], "Members:\n- The fee is $10.")
+
+    def test_estimate_heading_does_not_establish_fixed_values(self):
+        reference = "Estimated fees\n- Delivery costs £10.\n- Delivery costs £12."
+        results = check_grounding(reference, reference)
+        self.assertEqual([r["verdict"] for r in results], ["SUPPORTED", "SUPPORTED"])
+
+    def test_conflicting_amounts_affect_completeness_and_review(self):
+        fact = "The fee is $5."
+        conflict = "The fee is $5. The fee is $10."
+        unverified, = check_required_facts(conflict, fact, [fact])
+        self.assertEqual(unverified["status"], "UNVERIFIED_REQUIREMENT")
+        ambiguous, = check_required_facts(fact, conflict, [fact])
+        self.assertEqual(ambiguous["status"], "NOT_FOUND")
+        review = format_review(extract_claims(conflict), check_grounding(conflict, fact))
+        self.assertIn("Conflicting fixed values", review)
+        self.assertIn("Candidate (review only)  The fee is $10.", review)
+        self.assertIn("Evidence  None", review)
+
+
 class ReviewTests(unittest.TestCase):
     def test_review_preserves_all_nine_grounding_results(self):
         for reference, answer, _ in CASES:
@@ -389,6 +458,12 @@ class CliTests(unittest.TestCase):
                 result = self.run_cli(*args)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_file_evidence_retains_original_lines(self):
+        policy = self.text_file("Members only\n- Keep the receipt.\n- Pickup is free.", "utf-8")
+        result = self.run_cli("--reference-file", policy, "--answer", "Members only:\n- Pickup is free.")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)[0]["evidence"], policy.read_bytes().decode("utf-8"))
 
     def test_invalid_inputs_report_cli_errors(self):
         for args in [

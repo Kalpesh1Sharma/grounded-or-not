@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 from review import format_review
@@ -139,6 +140,33 @@ def canonicalize(text: str) -> str:
     return text
 
 
+# Whole statements only. The single capture is the value, never its currency or unit.
+FIXED_PRICE = re.compile(r"(?:[a-z]+ ){1,6}(?:is|costs?) [$€£₹] ?([0-9]+(?:\.[0-9]+)?)")
+FIXED_DURATION = re.compile(
+    r"(?:[a-z]+ ){1,6}(?:takes?|(?:window|period|duration|time) is) "
+    r"([0-9]+(?:\.[0-9]+)?) (?:(?:business |calendar )?days?|hours?|weeks?|months?)"
+)
+NON_FIXED = re.compile(
+    r"\b(?:can|may|might|could|usually|typically|normally|approximate(?:ly)?|"
+    r"estimates?|estimated|average|minimum|maximum|deadlines?|before|after|within|until)\b"
+)
+
+
+def _numeric_conflicts(keys):
+    groups = {}
+    for scope, text in keys:
+        match = FIXED_PRICE.fullmatch(text) or FIXED_DURATION.fullmatch(text)
+        if not match or QUALIFIER.search(text) or NON_FIXED.search(text) or NON_FIXED.search(scope):
+            continue
+        # Keep all surrounding text, including the attribute and qualifiers.
+        attribute = (scope, text[:match.start(1)], text[match.end(1):])
+        groups.setdefault(attribute, {})[(scope, text)] = Decimal(match[1])
+
+    for statements in groups.values():
+        if len(set(statements.values())) > 1:
+            yield from statements
+
+
 class _Statements:
     """Index complete statements and flag a narrow class of direct conflicts."""
 
@@ -149,28 +177,32 @@ class _Statements:
             key = normalize(statement.text)
             if key and not key.endswith("?"):
                 self.exact.setdefault((statement.scope, key), statement.evidence)
-                self.paraphrases.setdefault((statement.scope, canonicalize(key)), statement.evidence)
+                self.paraphrases.setdefault((statement.scope, canonicalize(key)), (statement.scope, key))
 
+        self.conflicts = dict.fromkeys(
+            _numeric_conflicts(self.exact), "Conflicting fixed values for the same policy attribute."
+        )
         # Only pair "X is/are not Y" with the full positive statement "X is/are Y".
-        self.conflicts = set()
         for scope, key in self.exact:
             negative = re.fullmatch(r"([a-z]+ (?:is|are)) not ([a-z]+)", key)
             if negative:
                 positive = f"{negative[1]} {negative[2]}"
                 if (scope, positive) in self.exact:
-                    self.conflicts.update(((scope, key), (scope, positive)))
+                    reason = "Conflicting statements affirm and deny this claim."
+                    self.conflicts[scope, key] = self.conflicts[scope, positive] = reason
 
     def match(self, claim: _Statement) -> tuple[str | None, str]:
         text = normalize(claim.text)
         key = (claim.scope, text)
+        reason = "Matched the reference after normalization."
+        if key not in self.exact:
+            key = self.paraphrases.get((claim.scope, canonicalize(text)))
+            reason = "Matched the reference using approved phrase equivalences."
+        if key is None:
+            return None, "Insufficient evidence. No complete reference statement matched."
         if key in self.conflicts:
-            return None, "Conflicting statements affirm and deny this claim."
-        if key in self.exact:
-            return self.exact[key], "Matched the reference after normalization."
-        evidence = self.paraphrases.get((claim.scope, canonicalize(text)))
-        if evidence:
-            return evidence, "Matched the reference using approved phrase equivalences."
-        return None, "Insufficient evidence. No complete reference statement matched."
+            return None, self.conflicts[key]
+        return self.exact[key], reason
 
 
 def check_grounding(reference: str, answer: str) -> list[dict]:
@@ -274,7 +306,9 @@ def main():
     def read_input(text, path):
         if path is not None:
             try:
-                return path.read_text(encoding="utf-8-sig")
+                # Preserve source line endings in multiline evidence.
+                with path.open(encoding="utf-8-sig", newline="") as source:
+                    return source.read()
             except (OSError, UnicodeError) as error:
                 parser.error(f"Cannot read {path}: {error}")
         if text is None:

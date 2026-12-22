@@ -1,38 +1,25 @@
 # Grounded or Not
 
-Check a support answer against a policy, one claim at a time. Requires Python
-3.10+ and uses only the standard library. All processing is local.
+Check a support answer against a policy using Python 3.10+ and the standard
+library. Everything runs locally.
 
 ## Run
 
-Run all five examples from `examples.json` with one command. They cover a
-supported paraphrase, an invented benefit, a mixed answer, a contradiction
-and an off-topic answer.
-
 ```sh
 python checker.py
-```
-
-To check your own answer, supply text, UTF-8 files, or one of each.
-
-```sh
 python checker.py --reference "Pay prior to pickup." --answer "Pay before pickup."
-python checker.py --reference-file policy.txt --answer-file answer.txt
+python checker.py --reference-file policy.txt --answer-file answer.txt --format review
 ```
 
-By default, custom checks print a JSON array. In Python, `check_grounding(reference, answer)`
-from `checker.py` returns the same list of results. Each result contains the
-original claim, a verdict, the matching reference text (or `null`), and a reason.
+With no inputs the checker runs five examples, including a contradiction and
+an off-topic answer. Custom checks accept text, UTF-8 files or a mix. The default
+JSON array matches the list returned by `check_grounding(reference, answer)`.
+Each result gives the claim, verdict, original evidence and reason.
 
-- **SUPPORTED** means the checker found a matching statement.
-- **UNSUPPORTED** means the checker found insufficient evidence. The claim may
-  still be true.
+- **SUPPORTED** means a complete policy statement matched without a detected conflict.
+- **UNSUPPORTED** means insufficient evidence. The claim may still be true.
 
 ## Review an answer
-
-Add `--format review` to any command, including the examples. The report shows
-claim counts, verdicts, evidence, reasons and any requested completeness checks.
-Use `--format json` or omit the flag for the original JSON output.
 
 ```sh
 python checker.py --format review --reference "Refunds take 7 business days." --answer "Refunds take 7 days."
@@ -48,136 +35,84 @@ Claims  1 total | 0 supported | 1 unsupported
    Difference  Candidate only "business"
 ```
 
-**Verification runs first.** Similar wording can hide a changed amount or
-negation. Only the review formatter uses `difflib.SequenceMatcher` to find a
-passage worth reading. A candidate never supplies evidence or changes a verdict.
-
-The search scores wording, ignoring common words and standalone amounts.
-It can use the last line of a list passage to find a match, but shows the full
-passage. Scores must exceed 0.5. The differences include amounts and common
-words. Similar rules can yield the wrong candidate, and paraphrases can be missed.
+Verification runs first. Only the review formatter uses `difflib.SequenceMatcher`.
+It ignores common words and standalone amounts during retrieval, then shows
+text differences including amounts. It can rank a list passage by its last
+line and displays the entire passage. Candidates must score above 0.5. Similar
+wording can retrieve the wrong rule, so a candidate never counts as evidence.
 
 ## Optional required facts
-
-Choose which facts matter for the particular customer question. Pass one
-complete statement per `--required-fact`. No policy facts are mandatory by
-default. The option works with both text and file inputs.
 
 ```sh
 python checker.py --reference "Pay prior to pickup. Bring ID." --answer "Pay before pickup." --required-fact "Pay before pickup." --required-fact "Bring ID."
 ```
 
-This returns a JSON object with the usual `grounding` array and a
-`completeness` array. The first fact is `PRESENT` and the second is
-`NOT_FOUND`. In Python, `check_required_facts(reference, answer, required_facts)`
-takes a list of statements and returns the completeness results in input order,
-including the matching evidence and a reason.
+Supply one statement per flag to receive separate `grounding` and `completeness`
+arrays. In Python, `check_required_facts(reference, answer, required_facts)`
+checks only the supplied list, in order. The example returns these first two statuses.
 
 | Status | Meaning |
 | --- | --- |
-| `PRESENT` | The policy establishes the fact and the answer includes it. |
-| `NOT_FOUND` | The policy establishes the fact, but the answer has no clear match. The answer might omit it, paraphrase it beyond the rules, or directly conflict with itself. |
-| `UNVERIFIED_REQUIREMENT` | The policy lacks clear support for the requested fact, even if the answer repeats it. |
+| `PRESENT` | Both policy and answer establish the fact. |
+| `NOT_FOUND` | The policy establishes it, but the answer omits it, uses an unrecognized paraphrase or contains a detected conflict. |
+| `UNVERIFIED_REQUIREMENT` | The policy lacks clear support, even if the answer repeats it. |
 
-## How it works
+## How verification works
 
-1. Keep direct follow-ups such as “Opened products are excluded” with the
-   preceding sentence in the same paragraph or bullet. Keep policy clauses
-   joined by semicolons together.
-2. For a headed list, match each item under its heading, with or without a
-   colon. A bare claim cannot use a members-only benefit. Evidence spans the
-   original heading through the matched bullet, including intervening items.
-   The labels Benefits, Information, Details and Overview add no restriction.
-3. Look for an exact match after normalizing case, whitespace, trailing periods
-   and exclamation marks, and common negative contractions. Questions in the
-   reference cannot serve as evidence.
-4. If needed, compare whole statements again using three whole-phrase rules
-   defined in `EQUIVALENCES`.
-5. If a whole answer statement fails to match, consider its semicolon-separated
-   clauses individually. Report them separately only when at least one matches
-   a complete policy statement and the answer contains no recognized condition
-   or negation. Never split the reference at a semicolon.
+- **Context.** Keep direct follow-ups like “Opened products are excluded”
+  attached to the previous sentence within a paragraph or bullet. Keep
+  semicolon-connected policy clauses together. Split answer clauses only
+  when an independent match exists and no recognized restriction prevents it.
+- **Headings.** A heading immediately above a list, with or without a colon,
+  scopes each item. Use the same heading and bullet structure in the answer
+  or required fact. Evidence runs verbatim from the heading through the matched
+  item, including intervening bullets. Benefits, Information, Details and
+  Overview are treated as organizational labels.
+- **Matching.** Normalize case, whitespace, final periods and exclamation marks,
+  and common negative contractions. Prefer exact matches, then allow
+  “prior to” / “before”, “subsequent to” / “after”, and
+  “in the event that” / “if”. Questions cannot supply evidence.
+- **Conflicts.** Block both sides of simple “X is Y” / “X is not Y” pairs
+  with single-word subjects and predicates, also allowing “are”. For short
+  fixed prices and durations, compare values with `Decimal` only when the
+  surrounding wording, heading, currency and unit match. “The fee is $5”
+  conflicts with “The fee is $10” but $5 and $5.00 are equal for this check.
+  The check never creates a new match. Ranges, deadlines and recognized
+  estimates are skipped.
 
-| Phrase | Treated as |
-| --- | --- |
-| prior to | before |
-| subsequent to | after |
-| in the event that | if |
-
-Keyword overlap never establishes support. For example, changing “within 30
-days” to “within 60 days” or dropping “only for members” breaks the match.
-
-The checker also guards against a narrow conflict. If the policy contains
-both “Shipping is free” and “Shipping is not free,” neither statement can
-serve as evidence. Both get `UNSUPPORTED` with a conflict reason. This rule
-requires two whole normalized statements with the same single-word subject
-and predicate, joined by “is” or “are,” differing only by “not.” It also
-applies when verifying required facts against the policy and answer.
-
-## Tests
+## Tests and evaluation
 
 ```sh
 python -m unittest -v
-```
-
-The suite checks all five examples, changes in meaning, claim boundaries,
-exclusions, evidence selection, required facts, explicit conflicts, empty inputs
-and both CLI output formats. It also checks that rendering a review leaves
-all nine evaluation results unchanged.
-
-## Nine-case evaluation
-
-Run the following command to compare each current verdict with its human
-label. [evaluate.py](evaluate.py) contains all nine reference–answer pairs
-and expected verdicts. Each label covers the whole answer. The script prints
-mismatches and the total separately from the automated tests.
-
-```sh
 python evaluate.py
 ```
 
-Case 5 exposed a false positive. The policy said “Refunds are available within
-30 days; opened products are excluded.” Splitting at the semicolon let the
-first clause support an unconditional refund claim. Keeping the policy statement
-intact preserves the restriction regardless of its wording. An identical answer
-still matches and returns the full statement as evidence.
+[evaluate.py](evaluate.py) includes the nine reference–answer pairs and
+human labels. The tests also cover context, conflict controls, completeness
+and verdict preservation across output formats.
 
-| Result against human labels | Before semicolon fix | Current |
+| Result | Before semicolon fix | Current |
 | --- | ---: | ---: |
 | Correct verdicts | 7/9 | 8/9 |
-| True positives | 1 | 1 |
-| True negatives | 6 | 7 |
-| False positives | 1 | 0 |
-| False negatives | 1 | 1 |
+| True positives / true negatives | 1 / 6 | 1 / 7 |
+| False positives / false negatives | 1 / 1 | 0 / 1 |
 
-Only case 5 changed. Case 8, “Shipping is free” → “Delivery costs nothing,”
-remains a false negative. The original test suite already covered this pair
-as a known limitation. This small set guided the fix and is **not a
-representative benchmark**.
+Case 5 improved because the 30-day refund rule now retains its exclusion for
+opened products. Case 8 still misses “Delivery costs nothing” for “Shipping
+is free.” The original tests already covered this pair. This small set guided
+the fix and **is not a representative benchmark**.
 
-## Limitations and next step
+## Limitations
 
-Keeping policy clauses together favors precision at the cost of recall.
-For example, if the policy says “Pickup is free; shipping costs $3.50,” the
-checker will reject “Pickup is free” on its own unless the policy also states
-it separately. The clauses happen to be independent here, but punctuation
-alone cannot establish that.
+- Keeping clauses together favors precision over recall. “Pickup is free” can
+  be missed when the policy adds an independent fact after a semicolon.
+  In case 9 the invented bonus makes the entire compound answer unsupported.
+- An unrelated exclusion can attach to the previous sentence. Distant
+  exceptions, nested lists and unusual formatting may lose context. An
+  unfamiliar generic heading can also make a valid bare claim fail.
+- Conflict checks cover only narrow English forms. Different wording,
+  implicit scopes and unusual estimates can cause missed or spurious conflicts.
+  The checker cannot decide which policy takes precedence.
 
-A compound answer can get one verdict for several facts. In case 9, the
-unsupported $10 bonus makes the whole answer unsupported, even though the
-five-day refund time is correct. Abbreviations and unusual formatting can
-also confuse splitting.
-
-- **Context.** An unrelated exclusion can attach to the previous sentence.
-  Distant restrictions, nested lists and unusual wording can escape detection.
-  Unknown headings are treated as scope, so even an organizational heading
-  can cause a missed match. Use the same heading and bullet structure for
-  a scoped answer or required fact.
-- **Conflicting policies.** Different amounts, multiword statements, exceptions
-  and competing rules can escape the narrow negation check. The checker cannot
-  decide which policy takes precedence.
-- **Unrecognized paraphrases.** A valid restatement can be marked
-  `UNSUPPORTED` or count as `NOT_FOUND`, as in case 8.
-
-My next step would be to label a small set of real-world policy examples and
-measure false positives and missed matches before adding more rules.
+I would next measure missed matches and false positives on a larger set of
+independently labelled policies before extending the rules.
